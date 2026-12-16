@@ -17,16 +17,25 @@ export default async function AdminDashboardPage() {
     activeCoachSessionsRes,
     todayNotificationsRes,
   ] = await Promise.all([
-    supabase.from("users").select("id", { count: "exact", head: true }),
-    supabase
+    // users·chat_analyses는 본인 행만 보이는 RLS라 서비스롤로 집계 (requireAdmin 통과 후)
+    supabaseAdmin
       .from("users")
       .select("id", { count: "exact", head: true })
-      .neq("plan", "free"),
-    supabase
+      .is("deleted_at", null),
+    // 유료 = 일반 회원 중 유료 플랜이 아직 유효한 사람 (관리자·코치 계정, 만료 플랜 제외)
+    supabaseAdmin
       .from("users")
       .select("id", { count: "exact", head: true })
+      .is("deleted_at", null)
+      .eq("role", "user")
+      .neq("plan", "free")
+      .or(`plan_expires_at.is.null,plan_expires_at.gt.${new Date().toISOString()}`),
+    supabaseAdmin
+      .from("users")
+      .select("id", { count: "exact", head: true })
+      .is("deleted_at", null)
       .gte("created_at", `${today}T00:00:00+09:00`),
-    supabase
+    supabaseAdmin
       .from("chat_analyses")
       .select("id", { count: "exact", head: true })
       .gte("created_at", `${today}T00:00:00+09:00`),
