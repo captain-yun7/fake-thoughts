@@ -5,6 +5,7 @@ import {
   getNotificationByDay as fallbackGetByDay,
 } from "@/lib/notification-messages";
 import { sendAlimtalk } from "@/lib/notifications/solapi";
+import { claimNotificationSlot } from "@/lib/notifications/claim-slot";
 
 /**
  * 카카오 알림톡 발송 cron.
@@ -18,7 +19,7 @@ import { sendAlimtalk } from "@/lib/notifications/solapi";
  *   - users.notifications_started_at IS NOT NULL
  *   - users.notification_hour == 현재 시각(KST)
  *   - 가입(결제)일+N일차가 1~100 사이
- *   - notification_logs에 (user_id, day) 조합 없음 (중복 방지)
+ *   - 이번 주기에 같은 일차를 보낸 적 없음 (중복 방지 — claimNotificationSlot)
  *
  * 보안: Vercel Cron 호출만 허용 (`CRON_SECRET` 검증).
  */
@@ -148,22 +149,20 @@ export async function GET(request: Request) {
       continue;
     }
 
-    // 중복 발송 방지 — (user, day) 조합으로 pending 행 선점
-    const { error: lockErr } = await supabaseAdmin.from("notification_logs").insert({
-      user_id: u.id,
-      day_number: elapsedDays,
-      channel: "kakao_alimtalk",
-      status: "pending",
-    });
-    if (lockErr) {
-      if (lockErr.code === "23505") {
-        // unique violation = 같은 유저·같은 일차 이미 처리됨 (정상 중복 방지)
-        skipped++;
-        continue;
-      }
-      // 그 외 에러(테이블 없음/DB 장애 등)는 묻지 말고 드러냄 — 조용한 전수 스킵 방지
+    // 중복 발송 방지 — 이번 주기의 (user, day) 슬롯 선점
+    const claim = await claimNotificationSlot(
+      u.id,
+      elapsedDays,
+      u.plan_started_at ?? u.notifications_started_at,
+    );
+    if (claim.status === "duplicate") {
+      skipped++;
+      continue;
+    }
+    if (claim.status === "error") {
+      // 테이블 없음/DB 장애 등은 묻지 말고 드러냄 — 조용한 전수 스킵 방지
       errored++;
-      if (errorSamples.length < 3) errorSamples.push(`${lockErr.code}: ${lockErr.message}`);
+      if (errorSamples.length < 3) errorSamples.push(claim.message);
       continue;
     }
 
